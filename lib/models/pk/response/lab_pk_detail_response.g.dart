@@ -41,7 +41,7 @@ LabPkDetailData _$LabPkDetailDataFromJson(Map<String, dynamic> json) =>
       labRecords: (json['lab_records'] as List<dynamic>?)
           ?.map((e) => LabPkRecord.fromJson(e as Map<String, dynamic>))
           .toList(),
-      labCount: (json['lab_count'] as num?)?.toInt(),
+      labCount: LabPkDetailData._toInt(json['lab_count']),
       vendorFfa: json['vendor_ffa'] as String?,
       vendorMoisture: json['vendor_moisture'] as String?,
     );
@@ -69,19 +69,22 @@ Map<String, dynamic> _$LabPkDetailDataToJson(LabPkDetailData instance) =>
 
 LabPkRecord _$LabPkRecordFromJson(Map<String, dynamic> json) => LabPkRecord(
   labId: json['lab_id'] as String?,
-  counter: (json['counter'] as num?)?.toInt(),
+  counter: LabPkRecord._toInt(json['counter']),
   ffa: json['ffa'] as String?,
   moisture: json['moisture'] as String?,
   dirt: json['dirt'] as String?,
   oilContent: json['oil_content'] as String?,
   remarks: json['remarks'] as String?,
+  remarksHold: json['remarks_hold'] as String?,
+  remarksHoldRelab1: json['remarks_hold_relab_1'] as String?,
+  remarksHoldRelab2: json['remarks_hold_relab_2'] as String?,
   status: json['status'] as String?,
   testedAt: json['tested_at'] as String?,
   testedBy: json['tested_by'] as String?,
   photos: (json['photos'] as List<dynamic>?)
       ?.map((e) => LabPkPhoto.fromJson(e as Map<String, dynamic>))
       .toList(),
-  photosCount: (json['photos_count'] as num?)?.toInt(),
+  photosCount: LabPkRecord._toInt(json['photos_count']),
 );
 
 Map<String, dynamic> _$LabPkRecordToJson(LabPkRecord instance) =>
@@ -93,6 +96,9 @@ Map<String, dynamic> _$LabPkRecordToJson(LabPkRecord instance) =>
       'dirt': instance.dirt,
       'oil_content': instance.oilContent,
       'remarks': instance.remarks,
+      'remarks_hold': instance.remarksHold,
+      'remarks_hold_relab_1': instance.remarksHoldRelab1,
+      'remarks_hold_relab_2': instance.remarksHoldRelab2,
       'status': instance.status,
       'tested_at': instance.testedAt,
       'tested_by': instance.testedBy,
@@ -102,7 +108,7 @@ Map<String, dynamic> _$LabPkRecordToJson(LabPkRecord instance) =>
 
 LabPkPhoto _$LabPkPhotoFromJson(Map<String, dynamic> json) => LabPkPhoto(
   photoId: json['photo_id'] as String?,
-  sequence: (json['sequence'] as num?)?.toInt(),
+  sequence: LabPkPhoto._toInt(json['sequence']),
   path: json['path'] as String?,
   url: json['url'] as String?,
   takenAt: json['taken_at'] as String?,

@@ -1,12 +1,11 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_vcf/Manager/manager_check_ticket_filter.dart';
+import 'package:flutter_vcf/Manager/widgets/operator_photo_preview_section.dart';
 import 'package:flutter_vcf/api_service.dart';
 import 'package:flutter_vcf/config.dart';
 import 'package:flutter_vcf/models/manager/manager_check_detail.dart';
 import 'package:flutter_vcf/models/manager/manager_check_ticket.dart';
-import 'package:flutter_vcf/models/manager/response/manager_check_detail_response.dart';
-import 'package:flutter_vcf/models/master/response/master_hole_response.dart';
-import 'package:flutter_vcf/models/master/response/master_tank_response.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class UnTiketManagerPKPage extends StatefulWidget {
@@ -60,15 +59,26 @@ class _UnTiketManagerPKPageState extends State<UnTiketManagerPKPage> {
     setState(() => isLoading = true);
     try {
       final token = await getToken();
+      final rawToken = (token ?? widget.token).trim();
+      final authToken = rawToken.startsWith('Bearer ')
+          ? rawToken
+          : 'Bearer $rawToken';
       final res = await api.getManagerCheckTickets(
-        "Bearer $token",
+        authToken,
         "PK",
         stage: "unloading",
       );
 
+      final randomStageTickets = await filterRandomCheckTicketsByStage(
+        api: api,
+        authorizationToken: authToken,
+        stage: 'unloading',
+        tickets: res.data ?? [],
+      );
+
       if (!mounted) return;
       setState(() {
-        tickets = res.data ?? [];
+        tickets = randomStageTickets;
         isLoading = false;
       });
     } catch (e) {
@@ -105,7 +115,18 @@ class _UnTiketManagerPKPageState extends State<UnTiketManagerPKPage> {
                 itemCount: tickets.length,
                 itemBuilder: (_, i) {
                   final ticket = tickets[i];
-                  final isChecked = ticket.has_manager_check == true;
+                  final rawLatestStatus = (ticket.latest_check_status ?? '')
+                      .toUpperCase()
+                      .trim();
+                  final latestStatus = rawLatestStatus == 'APPROVED'
+                      ? 'APPROVE'
+                      : rawLatestStatus == 'REJECTED'
+                      ? 'REJECT'
+                      : rawLatestStatus;
+                  final isFinalChecked =
+                      latestStatus == 'APPROVE' || latestStatus == 'REJECT';
+                  final hasManagerCheck = ticket.has_manager_check == true;
+                  final isChecked = hasManagerCheck && isFinalChecked;
 
                   return Card(
                     margin: const EdgeInsets.symmetric(
@@ -122,7 +143,7 @@ class _UnTiketManagerPKPageState extends State<UnTiketManagerPKPage> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                "Already checked: ${ticket.latest_check_status ?? 'DONE'}",
+                                "Already checked: ${latestStatus.isNotEmpty ? latestStatus : 'DONE'}",
                               ),
                               backgroundColor: Colors.orange,
                             ),
@@ -160,7 +181,7 @@ class _UnTiketManagerPKPageState extends State<UnTiketManagerPKPage> {
                                     ),
                                   ),
                                 ),
-                                if (isChecked)
+                                if (hasManagerCheck)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
@@ -180,8 +201,9 @@ class _UnTiketManagerPKPageState extends State<UnTiketManagerPKPage> {
                                         ),
                                         const SizedBox(width: 4),
                                         Text(
-                                          ticket.latest_check_status ??
-                                              "Checked",
+                                          latestStatus.isNotEmpty
+                                              ? latestStatus
+                                              : "Checked",
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade700,
@@ -305,15 +327,16 @@ class _ManagerUnloadingCheckInputPage extends StatefulWidget {
 class _ManagerUnloadingCheckInputPageState
     extends State<_ManagerUnloadingCheckInputPage> {
   ManagerCheckDetail? detail;
+  List<String> operatorPhotoSources = [];
   bool isLoading = true;
   bool isSubmitting = false;
 
   final TextEditingController remarksCtrl = TextEditingController();
-
-  List<TankItem> tanks = [];
-  List<HoleItem> holes = [];
-  int? selectedTankId;
-  int? selectedHoleId;
+  final TextEditingController mgrTankIdCtrl = TextEditingController();
+  final TextEditingController mgrHoleIdCtrl = TextEditingController();
+  final TextEditingController mgrStatusCtrl = TextEditingController();
+  final TextEditingController mgrStartTimeCtrl = TextEditingController();
+  final TextEditingController mgrEndTimeCtrl = TextEditingController();
 
   late ApiService api;
 
@@ -327,6 +350,11 @@ class _ManagerUnloadingCheckInputPageState
   @override
   void dispose() {
     remarksCtrl.dispose();
+    mgrTankIdCtrl.dispose();
+    mgrHoleIdCtrl.dispose();
+    mgrStatusCtrl.dispose();
+    mgrStartTimeCtrl.dispose();
+    mgrEndTimeCtrl.dispose();
     super.dispose();
   }
 
@@ -345,26 +373,42 @@ class _ManagerUnloadingCheckInputPageState
     }
 
     try {
-      final futures = await Future.wait([
-        api.getAllTanks("Bearer ${widget.token}"),
-        api.getAllHoles("Bearer ${widget.token}"),
-        api.getManagerCheckTicketDetail(
-          "Bearer ${widget.token}",
-          registrationId,
-          "unloading",
-        ),
+      final detailRes = await api.getManagerCheckTicketDetail(
+        "Bearer ${widget.token}",
+        registrationId,
+        "unloading",
+      );
+
+      final primaryPhotoSources = extractOperatorPhotoSources([
+        detailRes.data?.unloading_data,
+        detailRes.data?.pk_cycle_records,
       ]);
+
+      var fallbackPhotoSources = <String>[];
+      if (primaryPhotoSources.isEmpty) {
+        try {
+          final unloadingRes = await api.getUnloadingPkDetail(
+            "Bearer ${widget.token}",
+            registrationId,
+          );
+          final finishPhotos = unloadingRes.data?.unloading2History
+              ?.expand((item) => item.photos ?? const [])
+              .toList();
+          fallbackPhotoSources =
+              (finishPhotos ?? unloadingRes.data?.photos ?? [])
+                  .map<String>((p) => p.url ?? p.path ?? '')
+                  .where((s) => s.isNotEmpty)
+                  .toList();
+        } catch (_) {}
+      }
 
       if (!mounted) return;
 
-      final tankRes = futures[0] as MasterTankResponse;
-      final holeRes = futures[1] as MasterHoleResponse;
-      final detailRes = futures[2] as ManagerCheckDetailResponse;
-
       setState(() {
-        tanks = tankRes.data;
-        holes = holeRes.data;
         detail = detailRes.data;
+        operatorPhotoSources = primaryPhotoSources.isNotEmpty
+            ? primaryPhotoSources
+            : fallbackPhotoSources;
         isLoading = false;
       });
     } catch (e) {
@@ -377,10 +421,11 @@ class _ManagerUnloadingCheckInputPageState
   }
 
   Future<void> _submit(String status) async {
-    if (selectedTankId == null || selectedHoleId == null) {
+    final registrationId = widget.ticket.registration_id?.trim();
+    if (registrationId == null || registrationId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("Tank and Hole are required"),
+          content: Text('Registration ID tidak ditemukan'),
           backgroundColor: Colors.red,
         ),
       );
@@ -390,13 +435,25 @@ class _ManagerUnloadingCheckInputPageState
     setState(() => isSubmitting = true);
 
     try {
-      await api.submitManagerUnloadingCheck("Bearer ${widget.token}", {
-        "process_id": widget.ticket.process_id,
-        "check_status": status,
-        "remarks": remarksCtrl.text,
-        "mgr_tank_id": selectedTankId,
-        "mgr_hole_id": selectedHoleId,
-      });
+      final payload = <String, dynamic>{
+        'registration_id': registrationId,
+        'check_status': status.toUpperCase(),
+        'remarks': remarksCtrl.text.trim(),
+      };
+
+      final mgrTankId = _toIntOrNull(mgrTankIdCtrl.text);
+      final mgrHoleId = _toIntOrNull(mgrHoleIdCtrl.text);
+      final mgrStatus = mgrStatusCtrl.text.trim();
+      final mgrStartTime = mgrStartTimeCtrl.text.trim();
+      final mgrEndTime = mgrEndTimeCtrl.text.trim();
+
+      if (mgrTankId != null) payload['mgr_tank_id'] = mgrTankId;
+      if (mgrHoleId != null) payload['mgr_hole_id'] = mgrHoleId;
+      if (mgrStatus.isNotEmpty) payload['unloading_status'] = mgrStatus;
+      if (mgrStartTime.isNotEmpty) payload['start_time'] = mgrStartTime;
+      if (mgrEndTime.isNotEmpty) payload['end_time'] = mgrEndTime;
+
+      await api.submitManagerUnloadingCheck("Bearer ${widget.token}", payload);
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -457,6 +514,37 @@ class _ManagerUnloadingCheckInputPageState
         ],
       ),
     );
+  }
+
+  Widget _managerInputField(
+    String label,
+    TextEditingController controller, {
+    TextInputType keyboardType = TextInputType.text,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          TextFormField(
+            controller: controller,
+            keyboardType: keyboardType,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  int? _toIntOrNull(String value) {
+    final normalized = value.trim();
+    if (normalized.isEmpty) return null;
+    return int.tryParse(normalized);
   }
 
   @override
@@ -553,7 +641,14 @@ class _ManagerUnloadingCheckInputPageState
 
                   const SizedBox(height: 16),
 
-                  // Manager Input Fields Card
+                  OperatorPhotoPreviewSection(
+                    photoSources: operatorPhotoSources,
+                  ),
+
+                  if (operatorPhotoSources.isNotEmpty)
+                    const SizedBox(height: 16),
+
+                  // Manager unloading input
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(12),
@@ -561,48 +656,31 @@ class _ManagerUnloadingCheckInputPageState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            "Manager Verification",
+                            "Input Manager Unloading",
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
                             ),
                           ),
                           const Divider(),
-                          const SizedBox(height: 8),
-                          DropdownButtonFormField<int>(
-                            value: selectedTankId,
-                            items: tanks
-                                .map(
-                                  (t) => DropdownMenuItem(
-                                    value: t.id,
-                                    child: Text(t.tank_name ?? 'Tank ${t.id}'),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) =>
-                                setState(() => selectedTankId = v),
-                            decoration: const InputDecoration(
-                              labelText: 'Manager Tank',
-                              border: OutlineInputBorder(),
-                            ),
+                          _managerInputField(
+                            "Manager Tank ID",
+                            mgrTankIdCtrl,
+                            keyboardType: TextInputType.number,
                           ),
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<int>(
-                            value: selectedHoleId,
-                            items: holes
-                                .map(
-                                  (h) => DropdownMenuItem(
-                                    value: h.id,
-                                    child: Text(h.hole_name ?? 'Hole ${h.id}'),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) =>
-                                setState(() => selectedHoleId = v),
-                            decoration: const InputDecoration(
-                              labelText: 'Manager Hole',
-                              border: OutlineInputBorder(),
-                            ),
+                          _managerInputField(
+                            "Manager Hole ID",
+                            mgrHoleIdCtrl,
+                            keyboardType: TextInputType.number,
+                          ),
+                          _managerInputField("Manager Status", mgrStatusCtrl),
+                          _managerInputField(
+                            "Manager Start Time",
+                            mgrStartTimeCtrl,
+                          ),
+                          _managerInputField(
+                            "Manager End Time",
+                            mgrEndTimeCtrl,
                           ),
                         ],
                       ),

@@ -6,13 +6,12 @@ import 'package:dio/dio.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'package:flutter_vcf/Manager/manager_check_ticket_filter.dart';
 import 'package:flutter_vcf/api_service.dart';
 import 'package:flutter_vcf/config.dart';
 import 'package:flutter_vcf/models/manager/manager_check_ticket.dart';
 import 'package:flutter_vcf/models/manager/manager_check_detail.dart';
-import 'package:flutter_vcf/models/manager/response/manager_check_tickets_response.dart';
-import 'package:flutter_vcf/models/manager/response/manager_check_detail_response.dart';
-import 'package:flutter_vcf/models/manager/response/manager_check_submit_response.dart';
+import 'package:flutter_vcf/Manager/widgets/operator_photo_preview_section.dart';
 
 class SpTiketManagerCPOPage extends StatefulWidget {
   final String userId;
@@ -54,21 +53,32 @@ class _SpTiketManagerCPOPageState extends State<SpTiketManagerCPOPage> {
     setState(() => isLoading = true);
     try {
       final token = await getToken();
+      final rawToken = (token ?? widget.token).trim();
+      final authToken = rawToken.startsWith('Bearer ')
+          ? rawToken
+          : 'Bearer $rawToken';
       final res = await api.getManagerCheckTickets(
-        "Bearer $token",
+        authToken,
         "CPO",
         stage: "sampling",
       );
 
+      final randomStageTickets = await filterRandomCheckTicketsByStage(
+        api: api,
+        authorizationToken: authToken,
+        stage: 'sampling',
+        tickets: res.data ?? [],
+      );
+
       setState(() {
-        tickets = res.data ?? [];
+        tickets = randomStageTickets;
         isLoading = false;
       });
     } catch (e) {
       setState(() => isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Gagal fetch data: $e")),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Gagal fetch data: $e")));
     }
   }
 
@@ -79,141 +89,152 @@ class _SpTiketManagerCPOPageState extends State<SpTiketManagerCPOPage> {
         title: const Text("Manager Sampling CPO"),
         backgroundColor: Colors.blue,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: fetchTickets,
-          ),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: fetchTickets),
         ],
       ),
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : tickets.isEmpty
-              ? const Center(
-                  child: Text(
-                    "Tidak ada tiket sampling untuk di-check.",
-                    style: TextStyle(fontSize: 16, color: Colors.black54),
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: fetchTickets,
-                  child: ListView.builder(
-                    itemCount: tickets.length,
-                    itemBuilder: (_, i) {
-                      final ticket = tickets[i];
-                      final isChecked = ticket.has_manager_check == true;
+          ? const Center(
+              child: Text(
+                "Tidak ada tiket sampling untuk di-check.",
+                style: TextStyle(fontSize: 16, color: Colors.black54),
+              ),
+            )
+          : RefreshIndicator(
+              onRefresh: fetchTickets,
+              child: ListView.builder(
+                itemCount: tickets.length,
+                itemBuilder: (_, i) {
+                  final ticket = tickets[i];
+                  final rawLatestStatus = (ticket.latest_check_status ?? '')
+                      .toUpperCase()
+                      .trim();
+                  final latestStatus = rawLatestStatus == 'APPROVED'
+                    ? 'APPROVE'
+                    : rawLatestStatus == 'REJECTED'
+                    ? 'REJECT'
+                    : rawLatestStatus;
+                  final isFinalChecked =
+                    latestStatus == 'APPROVE' || latestStatus == 'REJECT';
+                  final hasManagerCheck = ticket.has_manager_check == true;
+                  final isChecked = hasManagerCheck && isFinalChecked;
 
-                      return Card(
-                        margin: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        elevation: 2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: InkWell(
-                          onTap: () {
-                            if (isChecked) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    "Already checked: ${ticket.latest_check_status ?? 'DONE'}",
-                                  ),
-                                  backgroundColor: Colors.orange,
-                                ),
-                              );
-                              return;
-                            }
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => _ManagerSamplingCheckInputPage(
-                                  token: widget.token,
-                                  ticket: ticket,
-                                  onComplete: () {
-                                    fetchTickets();
-                                    Navigator.pop(context);
-                                  },
-                                ),
+                  return Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    elevation: 2,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: InkWell(
+                      onTap: () {
+                        if (isChecked) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                "Already checked: ${latestStatus.isNotEmpty ? latestStatus : 'DONE'}",
                               ),
-                            );
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        "WB: ${ticket.wb_ticket_no ?? '-'}",
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                    ),
-                                    if (isChecked)
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 4),
-                                        decoration: BoxDecoration(
-                                          color: Colors.grey.shade300,
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              Icons.check_circle,
-                                              size: 14,
-                                              color: Colors.grey.shade700,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              ticket.latest_check_status ??
-                                                  "Checked",
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: Colors.grey.shade700,
-                                                fontWeight: FontWeight.bold,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  ticket.plate_number ?? "-",
-                                  style: const TextStyle(fontSize: 15),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  "Driver: ${ticket.driver_name ?? '-'}",
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: Colors.grey.shade600,
-                                  ),
-                                ),
-                                Text(
-                                  "Vendor: ${ticket.vendor_name ?? '-'}",
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: Colors.grey.shade600,
-                                  ),
-                                ),
-                              ],
+                              backgroundColor: Colors.orange,
+                            ),
+                          );
+                          return;
+                        }
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => _ManagerSamplingCheckInputPage(
+                              token: widget.token,
+                              ticket: ticket,
+                              onComplete: () {
+                                fetchTickets();
+                                Navigator.pop(context);
+                              },
                             ),
                           ),
+                        );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    "WB: ${ticket.wb_ticket_no ?? '-'}",
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ),
+                                if (hasManagerCheck)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.grey.shade300,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.check_circle,
+                                          size: 14,
+                                          color: Colors.grey.shade700,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          latestStatus.isNotEmpty
+                                              ? latestStatus
+                                              : "Checked",
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.grey.shade700,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              ticket.plate_number ?? "-",
+                              style: const TextStyle(fontSize: 15),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              "Driver: ${ticket.driver_name ?? '-'}",
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.grey.shade600,
+                              ),
+                            ),
+                            Text(
+                              "Vendor: ${ticket.vendor_name ?? '-'}",
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.grey.shade600,
+                              ),
+                            ),
+                          ],
                         ),
-                      );
-                    },
-                  ),
-                ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
     );
   }
 }
@@ -241,6 +262,8 @@ class _ManagerSamplingCheckInputPage extends StatefulWidget {
 class _ManagerSamplingCheckInputPageState
     extends State<_ManagerSamplingCheckInputPage> {
   ManagerCheckDetail? detail;
+  Map<String, dynamic>? operatorSamplingData;
+  List<String> operatorPhotoSources = [];
   bool isLoading = true;
   bool isSubmitting = false;
 
@@ -270,15 +293,74 @@ class _ManagerSamplingCheckInputPageState
         widget.ticket.registration_id!,
         "sampling",
       );
+
+      Map<String, dynamic>? fallbackSamplingData;
+        List<String> fallbackPhotoSources = [];
+      final managerSamplingData = res.data?.sampling_data;
+      final managerSamplingDataEmpty =
+          managerSamplingData == null || managerSamplingData.isEmpty;
+
+      if (managerSamplingDataEmpty) {
+        try {
+          final sampleRes = await api.getQcSamplingCpoDetail(
+            "Bearer ${widget.token}",
+            widget.ticket.registration_id!,
+          );
+          final data = sampleRes.data;
+          if (data != null) {
+            fallbackSamplingData = {
+              'oil_temp': data.oilTemp,
+              'visual_color': data.visualColor,
+              'sampled_by': data.sampledBy,
+              'sampled_at': data.sampledAt,
+            };
+            fallbackPhotoSources = (data.photos ?? [])
+                .map((p) => p.url ?? p.path ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        } catch (_) {
+          fallbackSamplingData = null;
+        }
+      }
+
+      final primaryPhotoSources = managerSamplingDataEmpty
+          ? <String>[]
+          : extractOperatorPhotoSources([
+              managerSamplingData,
+              res.data?.sampling_records,
+              res.data?.pk_cycle_records,
+            ]);
+
+      if (fallbackPhotoSources.isEmpty && primaryPhotoSources.isEmpty) {
+        try {
+          final sampleRes = await api.getQcSamplingCpoDetail(
+            "Bearer ${widget.token}",
+            widget.ticket.registration_id!,
+          );
+          final data = sampleRes.data;
+          fallbackPhotoSources = (data?.photos ?? [])
+              .map((p) => p.url ?? p.path ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList();
+        } catch (_) {}
+      }
+
       setState(() {
         detail = res.data;
+        operatorSamplingData = managerSamplingDataEmpty
+            ? fallbackSamplingData
+            : managerSamplingData;
+        operatorPhotoSources = primaryPhotoSources.isNotEmpty
+            ? primaryPhotoSources
+            : fallbackPhotoSources;
         isLoading = false;
       });
     } catch (e) {
       setState(() => isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Gagal load detail: $e")),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Gagal load detail: $e")));
     }
   }
 
@@ -336,15 +418,12 @@ class _ManagerSamplingCheckInputPageState
     setState(() => isSubmitting = true);
 
     try {
-      await api.submitManagerSamplingCheck(
-        "Bearer ${widget.token}",
-        {
-          "process_id": widget.ticket.process_id,
-          "check_status": status,
-          "remarks": remarksCtrl.text,
-          "photos": photos,
-        },
-      );
+      await api.submitManagerSamplingCheck("Bearer ${widget.token}", {
+        "process_id": widget.ticket.process_id,
+        "check_status": status,
+        "remarks": remarksCtrl.text,
+        "photos": photos,
+      });
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -376,10 +455,7 @@ class _ManagerSamplingCheckInputPageState
     } catch (e) {
       setState(() => isSubmitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text("Error: $e"),
-          backgroundColor: Colors.red,
-        ),
+        SnackBar(content: Text("Error: $e"), backgroundColor: Colors.red),
       );
     }
   }
@@ -459,13 +535,21 @@ class _ManagerSamplingCheckInputPageState
                           ),
                           const Divider(),
                           _readOnlyField(
-                              "WB Ticket", widget.ticket.wb_ticket_no ?? "-"),
+                            "WB Ticket",
+                            widget.ticket.wb_ticket_no ?? "-",
+                          ),
                           _readOnlyField(
-                              "Plate Number", widget.ticket.plate_number ?? "-"),
+                            "Plate Number",
+                            widget.ticket.plate_number ?? "-",
+                          ),
                           _readOnlyField(
-                              "Driver", widget.ticket.driver_name ?? "-"),
+                            "Driver",
+                            widget.ticket.driver_name ?? "-",
+                          ),
                           _readOnlyField(
-                              "Vendor", widget.ticket.vendor_name ?? "-"),
+                            "Vendor",
+                            widget.ticket.vendor_name ?? "-",
+                          ),
                         ],
                       ),
                     ),
@@ -490,19 +574,19 @@ class _ManagerSamplingCheckInputPageState
                           const Divider(),
                           _readOnlyField(
                             "Oil Temperature",
-                            "${detail?.sampling_data?['oil_temp'] ?? '-'}",
+                            "${operatorSamplingData?['oil_temp'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Visual Color",
-                            "${detail?.sampling_data?['visual_color'] ?? '-'}",
+                            "${operatorSamplingData?['visual_color'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Sampled By",
-                            "${detail?.sampling_data?['sampled_by'] ?? '-'}",
+                            "${operatorSamplingData?['sampled_by'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Sampled At",
-                            "${detail?.sampling_data?['sampled_at'] ?? '-'}",
+                            "${operatorSamplingData?['sampled_at'] ?? '-'}",
                           ),
                         ],
                       ),
@@ -510,6 +594,13 @@ class _ManagerSamplingCheckInputPageState
                   ),
 
                   const SizedBox(height: 16),
+
+                  OperatorPhotoPreviewSection(
+                    photoSources: operatorPhotoSources,
+                  ),
+
+                  if (operatorPhotoSources.isNotEmpty)
+                    const SizedBox(height: 16),
 
                   // Photo Capture Section
                   Card(

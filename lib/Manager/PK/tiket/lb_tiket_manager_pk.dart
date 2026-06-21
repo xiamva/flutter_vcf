@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter_vcf/Manager/manager_check_ticket_filter.dart';
+import 'package:flutter_vcf/Manager/widgets/operator_photo_preview_section.dart';
 import 'package:flutter_vcf/api_service.dart';
 import 'package:flutter_vcf/config.dart';
 import 'package:flutter_vcf/models/manager/manager_check_detail.dart';
@@ -58,15 +59,26 @@ class _LbTiketManagerPKPageState extends State<LbTiketManagerPKPage> {
     setState(() => isLoading = true);
     try {
       final token = await getToken();
+      final rawToken = (token ?? widget.token).trim();
+      final authToken = rawToken.startsWith('Bearer ')
+          ? rawToken
+          : 'Bearer $rawToken';
       final res = await api.getManagerCheckTickets(
-        "Bearer $token",
+        authToken,
         "PK",
         stage: "lab",
       );
 
+      final randomStageTickets = await filterRandomCheckTicketsByStage(
+        api: api,
+        authorizationToken: authToken,
+        stage: 'lab',
+        tickets: res.data ?? [],
+      );
+
       if (!mounted) return;
       setState(() {
-        tickets = res.data ?? [];
+        tickets = randomStageTickets;
         isLoading = false;
       });
     } catch (e) {
@@ -103,7 +115,18 @@ class _LbTiketManagerPKPageState extends State<LbTiketManagerPKPage> {
                 itemCount: tickets.length,
                 itemBuilder: (_, i) {
                   final ticket = tickets[i];
-                  final isChecked = ticket.has_manager_check == true;
+                  final rawLatestStatus = (ticket.latest_check_status ?? '')
+                      .toUpperCase()
+                      .trim();
+                  final latestStatus = rawLatestStatus == 'APPROVED'
+                      ? 'APPROVE'
+                      : rawLatestStatus == 'REJECTED'
+                      ? 'REJECT'
+                      : rawLatestStatus;
+                  final isFinalChecked =
+                      latestStatus == 'APPROVE' || latestStatus == 'REJECT';
+                  final hasManagerCheck = ticket.has_manager_check == true;
+                  final isChecked = hasManagerCheck && isFinalChecked;
 
                   return Card(
                     margin: const EdgeInsets.symmetric(
@@ -120,7 +143,7 @@ class _LbTiketManagerPKPageState extends State<LbTiketManagerPKPage> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                "Already checked: ${ticket.latest_check_status ?? 'DONE'}",
+                                "Already checked: ${latestStatus.isNotEmpty ? latestStatus : 'DONE'}",
                               ),
                               backgroundColor: Colors.orange,
                             ),
@@ -158,7 +181,7 @@ class _LbTiketManagerPKPageState extends State<LbTiketManagerPKPage> {
                                     ),
                                   ),
                                 ),
-                                if (isChecked)
+                                if (hasManagerCheck)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
@@ -178,8 +201,9 @@ class _LbTiketManagerPKPageState extends State<LbTiketManagerPKPage> {
                                         ),
                                         const SizedBox(width: 4),
                                         Text(
-                                          ticket.latest_check_status ??
-                                              "Checked",
+                                          latestStatus.isNotEmpty
+                                              ? latestStatus
+                                              : "Checked",
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade700,
@@ -302,15 +326,16 @@ class _ManagerLabCheckInputPage extends StatefulWidget {
 
 class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
   ManagerCheckDetail? detail;
+  Map<String, dynamic>? operatorLabData;
+  List<String> operatorPhotoSources = [];
   bool isLoading = true;
   bool isSubmitting = false;
 
-  // PK has FFA, Moisture, Dirt, Oil Content (not DOBI, IV)
-  final TextEditingController ffaCtrl = TextEditingController();
-  final TextEditingController moistCtrl = TextEditingController();
-  final TextEditingController dirtCtrl = TextEditingController();
-  final TextEditingController oilContentCtrl = TextEditingController();
   final TextEditingController remarksCtrl = TextEditingController();
+  final TextEditingController mgrFfaCtrl = TextEditingController();
+  final TextEditingController mgrMoistureCtrl = TextEditingController();
+  final TextEditingController mgrDirtCtrl = TextEditingController();
+  final TextEditingController mgrOilContentCtrl = TextEditingController();
 
   late ApiService api;
 
@@ -323,11 +348,11 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
 
   @override
   void dispose() {
-    ffaCtrl.dispose();
-    moistCtrl.dispose();
-    dirtCtrl.dispose();
-    oilContentCtrl.dispose();
     remarksCtrl.dispose();
+    mgrFfaCtrl.dispose();
+    mgrMoistureCtrl.dispose();
+    mgrDirtCtrl.dispose();
+    mgrOilContentCtrl.dispose();
     super.dispose();
   }
 
@@ -351,9 +376,79 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
         registrationId,
         "lab",
       );
+
+      Map<String, dynamic>? fallbackLabData;
+        List<String> fallbackPhotoSources = [];
+      final managerLabData = res.data?.lab_data;
+      final managerLabDataEmpty =
+          managerLabData == null || managerLabData.isEmpty;
+
+      if (managerLabDataEmpty) {
+        try {
+          final labRes = await api.getLabPkDetail(
+            "Bearer ${widget.token}",
+            registrationId,
+          );
+          final records = labRes.data?.labRecords ?? [];
+          if (records.isNotEmpty) {
+            final sorted = [...records]
+              ..sort((a, b) => (a.counter ?? 0).compareTo(b.counter ?? 0));
+            final latest = sorted.last;
+            fallbackLabData = {
+              'counter': latest.counter,
+              'ffa': latest.ffa,
+              'moisture': latest.moisture,
+              'dirt': latest.dirt,
+              'oil_content': latest.oilContent,
+              'tested_by': latest.testedBy,
+              'tested_at': latest.testedAt,
+            };
+            fallbackPhotoSources = (latest.photos ?? [])
+                .map((p) => p.url ?? p.path ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        } catch (_) {
+          fallbackLabData = null;
+        }
+      }
+
+      final primaryPhotoSources = managerLabDataEmpty
+          ? <String>[]
+          : extractOperatorPhotoSources([
+              managerLabData,
+              res.data?.lab_records,
+              res.data?.pk_cycle_records,
+            ]);
+
+      if (fallbackPhotoSources.isEmpty && primaryPhotoSources.isEmpty) {
+        try {
+          final labRes = await api.getLabPkDetail(
+            "Bearer ${widget.token}",
+            registrationId,
+          );
+          final records = labRes.data?.labRecords ?? [];
+          if (records.isNotEmpty) {
+            final sorted = [...records]
+              ..sort((a, b) => (a.counter ?? 0).compareTo(b.counter ?? 0));
+            final latest = sorted.last;
+            fallbackPhotoSources = (latest.photos ?? [])
+                .map((p) => p.url ?? p.path ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        } catch (_) {}
+      }
+
       if (!mounted) return;
       setState(() {
         detail = res.data;
+        operatorLabData = managerLabDataEmpty
+            ? fallbackLabData
+            : managerLabData;
+        operatorPhotoSources = primaryPhotoSources.isNotEmpty
+            ? primaryPhotoSources
+            : fallbackPhotoSources;
         isLoading = false;
       });
     } catch (e) {
@@ -366,97 +461,11 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
   }
 
   Future<void> _submit(String status) async {
-    debugPrint('[Manager Lab Check PK] Starting submission');
-    debugPrint('[Manager Lab Check PK] Status: $status');
-    debugPrint(
-      '[Manager Lab Check PK] Process ID: ${widget.ticket.process_id}',
-    );
-    debugPrint(
-      '[Manager Lab Check PK] Registration ID: ${widget.ticket.registration_id}',
-    );
-
-    // Validate required fields (PK: FFA, Moisture, Dirt, Oil Content)
-    if (ffaCtrl.text.isEmpty ||
-        moistCtrl.text.isEmpty ||
-        dirtCtrl.text.isEmpty ||
-        oilContentCtrl.text.isEmpty) {
-      debugPrint(
-        '[Manager Lab Check PK] Validation failed: Empty required fields',
-      );
-      debugPrint(
-        '[Manager Lab Check PK] FFA: ${ffaCtrl.text.isEmpty ? "EMPTY" : ffaCtrl.text}',
-      );
-      debugPrint(
-        '[Manager Lab Check PK] Moisture: ${moistCtrl.text.isEmpty ? "EMPTY" : moistCtrl.text}',
-      );
-      debugPrint(
-        '[Manager Lab Check PK] Dirt: ${dirtCtrl.text.isEmpty ? "EMPTY" : dirtCtrl.text}',
-      );
-      debugPrint(
-        '[Manager Lab Check PK] Oil Content: ${oilContentCtrl.text.isEmpty ? "EMPTY" : oilContentCtrl.text}',
-      );
+    final registrationId = widget.ticket.registration_id?.trim();
+    if (registrationId == null || registrationId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text("All lab fields are required"),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-
-    // Parse and validate values
-    double mgrFfa, mgrMoisture, mgrDirt, mgrOilContent;
-    try {
-      mgrFfa = double.parse(ffaCtrl.text);
-      mgrMoisture = double.parse(moistCtrl.text);
-      mgrDirt = double.parse(dirtCtrl.text);
-      mgrOilContent = double.parse(oilContentCtrl.text);
-    } on FormatException catch (e) {
-      debugPrint(
-        '[Manager Lab Check PK] FormatException: Invalid number format',
-      );
-      debugPrint('[Manager Lab Check PK] Error: $e');
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Invalid number format"),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-
-    // Validate ranges (matching operator validation)
-    if (mgrFfa < 0 || mgrFfa > 100) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("FFA value must be between 0 and 100"),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-    if (mgrMoisture < 0 || mgrMoisture > 100) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Moisture value must be between 0 and 100"),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-    if (mgrDirt < 0 || mgrDirt > 100) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Dirt value must be between 0 and 100"),
-          backgroundColor: Colors.red,
-        ),
-      );
-      return;
-    }
-    if (mgrOilContent < 0 || mgrOilContent > 100) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Oil content value must be between 0 and 100"),
+          content: Text('Registration ID tidak ditemukan'),
           backgroundColor: Colors.red,
         ),
       );
@@ -466,30 +475,23 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
     setState(() => isSubmitting = true);
 
     try {
-      debugPrint('[Manager Lab Check PK] Parsed values:');
-      debugPrint('[Manager Lab Check PK]   mgr_ffa: $mgrFfa');
-      debugPrint('[Manager Lab Check PK]   mgr_moisture: $mgrMoisture');
-      debugPrint('[Manager Lab Check PK]   mgr_dirt: $mgrDirt');
-      debugPrint('[Manager Lab Check PK]   mgr_oil_content: $mgrOilContent');
-      debugPrint('[Manager Lab Check PK]   remarks: ${remarksCtrl.text}');
-
-      final requestData = {
-        "process_id": widget.ticket.process_id,
-        "check_status": status,
-        "remarks": remarksCtrl.text,
-        "mgr_ffa": mgrFfa,
-        "mgr_moisture": mgrMoisture,
-        "mgr_dirt": mgrDirt,
-        "mgr_oil_content": mgrOilContent,
-        // PK does NOT have mgr_dobi or mgr_iv
+      final requestData = <String, dynamic>{
+        'registration_id': registrationId,
+        'check_status': status.toUpperCase(),
+        'remarks': remarksCtrl.text.trim(),
       };
 
-      debugPrint('[Manager Lab Check PK] Request payload: $requestData');
-      debugPrint('[Manager Lab Check PK] Sending API request...');
+      final mgrFfa = _toDoubleOrNull(mgrFfaCtrl.text);
+      final mgrMoisture = _toDoubleOrNull(mgrMoistureCtrl.text);
+      final mgrDirt = _toDoubleOrNull(mgrDirtCtrl.text);
+      final mgrOilContent = _toDoubleOrNull(mgrOilContentCtrl.text);
+
+      if (mgrFfa != null) requestData['mgr_ffa'] = mgrFfa;
+      if (mgrMoisture != null) requestData['mgr_moisture'] = mgrMoisture;
+      if (mgrDirt != null) requestData['mgr_dirt'] = mgrDirt;
+      if (mgrOilContent != null) requestData['mgr_oil_content'] = mgrOilContent;
 
       await api.submitManagerLabCheck("Bearer ${widget.token}", requestData);
-
-      debugPrint('[Manager Lab Check PK] API request successful');
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -503,24 +505,7 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
       if (!mounted) return;
       setState(() => isSubmitting = false);
 
-      debugPrint('[Manager Lab Check PK] DioException occurred');
-      debugPrint('[Manager Lab Check PK] Error type: ${e.type}');
-      debugPrint('[Manager Lab Check PK] Error message: ${e.message}');
-      debugPrint(
-        '[Manager Lab Check PK] Status code: ${e.response?.statusCode}',
-      );
-      debugPrint('[Manager Lab Check PK] Response data: ${e.response?.data}');
-      debugPrint(
-        '[Manager Lab Check PK] Request options: ${e.requestOptions.uri}',
-      );
-      debugPrint(
-        '[Manager Lab Check PK] Request data: ${e.requestOptions.data}',
-      );
-
       if (e.response?.statusCode == 409) {
-        debugPrint(
-          '[Manager Lab Check PK] 409 Conflict: Ticket already checked',
-        );
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text("This ticket has already been checked"),
@@ -533,7 +518,6 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
 
       final errorMessage =
           e.response?.data?['message'] ?? e.message ?? 'Unknown error';
-      debugPrint('[Manager Lab Check PK] Showing error to user: $errorMessage');
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -541,30 +525,9 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
           backgroundColor: Colors.red,
         ),
       );
-    } on FormatException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() => isSubmitting = false);
-      debugPrint(
-        '[Manager Lab Check PK] FormatException: Invalid number format',
-      );
-      debugPrint('[Manager Lab Check PK] Error: $e');
-      debugPrint('[Manager Lab Check PK] FFA text: "${ffaCtrl.text}"');
-      debugPrint('[Manager Lab Check PK] Moisture text: "${moistCtrl.text}"');
-      debugPrint('[Manager Lab Check PK] Dirt text: "${dirtCtrl.text}"');
-      debugPrint(
-        '[Manager Lab Check PK] Oil Content text: "${oilContentCtrl.text}"',
-      );
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Invalid number format"),
-          backgroundColor: Colors.red,
-        ),
-      );
-    } catch (e, stackTrace) {
-      if (!mounted) return;
-      setState(() => isSubmitting = false);
-      debugPrint('[Manager Lab Check PK] Unexpected exception: $e');
-      debugPrint('[Manager Lab Check PK] Stack trace: $stackTrace');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text("Error: $e"), backgroundColor: Colors.red),
       );
@@ -594,21 +557,34 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
     );
   }
 
-  Widget _numericField(String label, TextEditingController ctrl) {
+  Widget _managerInputField(
+    String label,
+    TextEditingController controller,
+  ) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: TextFormField(
-        controller: ctrl,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        inputFormatters: [
-          FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          TextFormField(
+            controller: controller,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
         ],
-        decoration: InputDecoration(
-          labelText: label,
-          border: const OutlineInputBorder(),
-        ),
       ),
     );
+  }
+
+  double? _toDoubleOrNull(String value) {
+    final normalized = value.trim();
+    if (normalized.isEmpty) return null;
+    return double.tryParse(normalized);
   }
 
   @override
@@ -680,31 +656,31 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
                           const Divider(),
                           _readOnlyField(
                             "Counter (Resample)",
-                            "${detail?.lab_data?['counter'] ?? '-'}",
+                            "${operatorLabData?['counter'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "FFA",
-                            "${detail?.lab_data?['ffa'] ?? '-'}",
+                            "${operatorLabData?['ffa'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Moisture",
-                            "${detail?.lab_data?['moisture'] ?? '-'}",
+                            "${operatorLabData?['moisture'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Dirt",
-                            "${detail?.lab_data?['dirt'] ?? '-'}",
+                            "${operatorLabData?['dirt'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Oil Content",
-                            "${detail?.lab_data?['oil_content'] ?? '-'}",
+                            "${operatorLabData?['oil_content'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Tested By",
-                            "${detail?.lab_data?['tested_by'] ?? '-'}",
+                            "${operatorLabData?['tested_by'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Tested At",
-                            "${detail?.lab_data?['tested_at'] ?? '-'}",
+                            "${operatorLabData?['tested_at'] ?? '-'}",
                           ),
                         ],
                       ),
@@ -713,7 +689,14 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
 
                   const SizedBox(height: 16),
 
-                  // Manager Input Fields Card (PK: FFA, Moisture, Dirt, Oil Content)
+                  OperatorPhotoPreviewSection(
+                    photoSources: operatorPhotoSources,
+                  ),
+
+                  if (operatorPhotoSources.isNotEmpty)
+                    const SizedBox(height: 16),
+
+                  // Manager lab input
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(12),
@@ -721,17 +704,23 @@ class _ManagerLabCheckInputPageState extends State<_ManagerLabCheckInputPage> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           const Text(
-                            "Manager Lab Values",
+                            "Input Manager Lab",
                             style: TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 16,
                             ),
                           ),
                           const Divider(),
-                          _numericField("Manager FFA", ffaCtrl),
-                          _numericField("Manager Moisture", moistCtrl),
-                          _numericField("Manager Dirt", dirtCtrl),
-                          _numericField("Manager Oil Content", oilContentCtrl),
+                          _managerInputField("Manager FFA", mgrFfaCtrl),
+                          _managerInputField(
+                            "Manager Moisture",
+                            mgrMoistureCtrl,
+                          ),
+                          _managerInputField("Manager Dirt", mgrDirtCtrl),
+                          _managerInputField(
+                            "Manager Oil Content",
+                            mgrOilContentCtrl,
+                          ),
                         ],
                       ),
                     ),

@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_vcf/PK/Sample%20PK/sample_qc_pk.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_vcf/api_service.dart';
@@ -17,8 +16,8 @@ class AddPKDataPage extends StatefulWidget {
   final String registrationId;
   final String platKendaraan;
   final String tiketNo;
-  final String vendorCode;
-  final String vendorName;
+  final String? vendorCode;
+  final String? vendorName;
   final String commodityCode;
   final String commodityName;
 
@@ -29,8 +28,8 @@ class AddPKDataPage extends StatefulWidget {
     required this.registrationId,
     required this.platKendaraan,
     required this.tiketNo,
-    required this.vendorCode,
-    required this.vendorName,
+    this.vendorCode,
+    this.vendorName,
     required this.commodityCode,
     required this.commodityName,
   });
@@ -95,9 +94,18 @@ class _AddPKDataPageState extends State<AddPKDataPage> {
         loading = false;
       });
     } catch (e) {
-      setState(() => loading = false);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text("Load error: $e")));
+      debugPrint("Load error: $e");
+      setState(() {
+        records = <QcSamplingPkRecord>[];
+        activeCounter = 0;
+        newPhotos = List<File?>.filled(4, null);
+        sectionChecked = [false, false, false];
+        loading = false;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text("Load error: $e")));
+      }
     }
   }
 
@@ -124,9 +132,9 @@ class _AddPKDataPageState extends State<AddPKDataPage> {
     }
 
     final filledCount = newPhotos.where((f) => f != null).length;
-    if (filledCount < 2) {
+    if (filledCount < 1) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Minimal 2 foto wajib di-upload.")),
+        const SnackBar(content: Text("Minimal 1 foto baru wajib di-upload.")),
       );
       return;
     }
@@ -202,7 +210,7 @@ Widget _oldPhotoBox(QcSamplingPkPhoto p) {
   final fixedUrl = Uri.parse(url).toString();
 
   return ClipRRect(
-    borderRadius: BorderRadius.circular(8),
+    borderRadius: BorderRadius.circular(10),
     child: FutureBuilder<Uint8List?>(
       future: _fetchImageBytes(fixedUrl),
       builder: (context, snap) {
@@ -217,7 +225,11 @@ Widget _oldPhotoBox(QcSamplingPkPhoto p) {
 
         final bytes = snap.data;
         if (bytes != null && bytes.isNotEmpty) {
-          return Image.memory(bytes, fit: BoxFit.cover);
+          return Container(
+            color: Colors.white,
+            alignment: Alignment.center,
+            child: Image.memory(bytes, fit: BoxFit.contain),
+          );
         }
 
         return const Icon(Icons.broken_image);
@@ -296,53 +308,27 @@ Future<void> _reloadPhotosForCounter(int counter) async {
 
     return GestureDetector(
       onTap: enabled ? () => pickPhoto(index) : null,
-      child: Container(
-        width: 70,
-        height: 100,
-        margin: const EdgeInsets.symmetric(horizontal: 3),
-        decoration: BoxDecoration(
-          color: enabled ? Colors.white : Colors.grey.shade300,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: enabled ? Colors.grey.shade400 : Colors.grey.shade500,
+      child: AspectRatio(
+        aspectRatio: 3 / 4,
+        child: Container(
+          decoration: BoxDecoration(
+            color: enabled ? Colors.white : Colors.grey.shade300,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: enabled ? Colors.grey.shade400 : Colors.grey.shade500,
+            ),
           ),
+          child: img == null
+              ? Icon(
+                  Icons.camera_alt,
+                  size: 24,
+                  color: enabled ? Colors.black54 : Colors.grey.shade600,
+                )
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.file(img, fit: BoxFit.cover),
+                ),
         ),
-        child: img == null
-            ? Icon(
-                Icons.camera_alt,
-                size: 24,
-                color: enabled ? Colors.black54 : Colors.grey.shade600,
-              )
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.file(img, fit: BoxFit.cover),
-              ),
-      ),
-    );
-  }
-
-  Widget _newPhotoBox(int index, bool enabled) {
-    final f = newPhotos[index];
-    return GestureDetector(
-      onTap: enabled ? () => pickPhoto(index) : null,
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: enabled ? Colors.black45 : Colors.grey.shade400,
-          ),
-          borderRadius: BorderRadius.circular(8),
-          color: enabled ? Colors.white : Colors.grey.shade300,
-        ),
-        child: f == null
-            ? Icon(
-                Icons.camera_alt,
-                size: 28,
-                color: enabled ? Colors.grey[800] : Colors.grey[500],
-              )
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.file(f, fit: BoxFit.cover),
-              ),
       ),
     );
   }
@@ -475,18 +461,29 @@ Future<void> _reloadPhotosForCounter(int counter) async {
               border: Border.all(color: Colors.black26),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate:
-                  const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
-                childAspectRatio: 1,
-                mainAxisSpacing: 8,
-                crossAxisSpacing: 8,
-              ),
-              itemCount: photos.length,
-              itemBuilder: (_, i) => _oldPhotoBox(photos[i]),
+            child: Row(
+              children: List.generate(4, (i) {
+                final hasPhoto = i < photos.length;
+
+                return Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(right: i < 3 ? 8 : 0),
+                    child: AspectRatio(
+                      aspectRatio: 3 / 4,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade300,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.black26),
+                        ),
+                        child: hasPhoto
+                            ? _oldPhotoBox(photos[i])
+                            : const Icon(Icons.image_not_supported),
+                      ),
+                    ),
+                  ),
+                );
+              }),
             ),
           )
         else if (isActiveEditable)
@@ -498,12 +495,14 @@ Future<void> _reloadPhotosForCounter(int counter) async {
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                _photoBoxPK(0, enableCapture),
-                _photoBoxPK(1, enableCapture),
-                _photoBoxPK(2, enableCapture),
-                _photoBoxPK(3, enableCapture),
+                Expanded(child: _photoBoxPK(0, enableCapture)),
+                const SizedBox(width: 8),
+                Expanded(child: _photoBoxPK(1, enableCapture)),
+                const SizedBox(width: 8),
+                Expanded(child: _photoBoxPK(2, enableCapture)),
+                const SizedBox(width: 8),
+                Expanded(child: _photoBoxPK(3, enableCapture)),
               ],
             ),
           )
@@ -547,8 +546,8 @@ Future<void> _reloadPhotosForCounter(int counter) async {
         children: [
           _readonlyField("Plat Kendaraan", widget.platKendaraan),
           _readonlyField("Tiket Timbang", widget.tiketNo),
-          _readonlyField("Kode Vendor", widget.vendorCode),
-          _readonlyField("Nama Vendor", widget.vendorName),
+          _readonlyField("Kode Vendor", widget.vendorCode ?? "-"),
+          _readonlyField("Nama Vendor", widget.vendorName ?? "-"),
           _readonlyField("Kode Komoditi", widget.commodityCode),
           _readonlyField("Nama Komoditi", widget.commodityName),
           _section(0),

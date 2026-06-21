@@ -12,11 +12,7 @@ class QCLabPOMEPage extends StatefulWidget {
   final String userId;
   final String token;
 
-  const QCLabPOMEPage({
-    super.key,
-    required this.userId,
-    required this.token,
-  });
+  const QCLabPOMEPage({super.key, required this.userId, required this.token});
 
   @override
   State<QCLabPOMEPage> createState() => _QCLabPOMEPageState();
@@ -45,21 +41,28 @@ class _QCLabPOMEPageState extends State<QCLabPOMEPage> {
 
     try {
       final token = await getToken();
-      final res = await api.getQcLabPomeVehicles("Bearer $token");
+      final res = await api.getQcLabPomeVehicles(
+        "Bearer $token",
+        includeRejected: true,
+        includeCancel: true,
+      );
 
-      final vehicles = (res.data ?? [])
-    .where((v) {
-      final s = v.registStatus?.toLowerCase() ?? "";
-      final lab = v.labStatus?.toLowerCase();
+      final vehicles = (res.data ?? []).where((v) {
+        final s = (v.registStatus ?? '').toLowerCase().trim();
+        final lab = (v.labStatus ?? '').toLowerCase().trim();
+        final isCancel = _isCancelStatus(s) || _isCancelStatus(lab);
 
-      // rule:
-      // show only if already processed OR in HOLD
-      return s == "qc_lab_hold" ||
-             s == "unloading" ||
-             s == "qc_lab_rejected" ||
-             (s == "qc_lab" && lab != null); 
-    })
-    .toList();
+        if (isCancel) return true;
+
+        // rule:
+        // show only if already processed OR in HOLD
+        return s == "qc_lab_hold" ||
+          _isLabAdvancedStatus(s) ||
+          s == "unloading" ||
+            s == "qc_lab_rejected" ||
+            s == "random_check" ||
+            (s == "qc_lab" && lab.isNotEmpty);
+      }).toList();
 
       setState(() {
         tickets = vehicles;
@@ -67,45 +70,114 @@ class _QCLabPOMEPageState extends State<QCLabPOMEPage> {
       });
     } catch (e) {
       setState(() => isLoading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Error: $e"))
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Error: $e")));
     }
   }
 
   // Label berdasarkan lab_status
   String statusLabel(String lab) {
     switch (lab) {
-      case "approved": return "APPROVED";
-      case "hold": return "HOLD";
-      case "rejected": return "REJECTED";
-      default: return "PENDING";
+      case "approved":
+        return "APPROVED";
+      case "hold":
+        return "HOLD";
+      case "cancel":
+        return "CANCEL";
+      case "rejected":
+        return "REJECTED";
+      case "pending_manager_approval":
+        return "Pending Manager Approval";
+      default:
+        return "PENDING";
     }
   }
 
   Color statusColor(String lab) {
     switch (lab) {
-      case "approved": return Colors.green;
-      case "hold": return Colors.orange;
-      case "rejected": return Colors.red;
-      default: return Colors.grey;
+      case "approved":
+        return Colors.green;
+      case "hold":
+        return Colors.orange;
+      case "cancel":
+      case "rejected":
+        return Colors.red;
+      case "pending_manager_approval":
+        return Colors.yellow.shade700;
+      default:
+        return Colors.grey;
     }
   }
 
   IconData statusIcon(String lab) {
     switch (lab) {
-      case "approved": return Icons.check_circle_outline;
-      case "hold": return Icons.pause_circle_outline;
-      case "rejected": return Icons.cancel_outlined;
-      default: return Icons.hourglass_bottom;
+      case "approved":
+        return Icons.check_circle_outline;
+      case "hold":
+        return Icons.pause_circle_outline;
+      case "cancel":
+      case "rejected":
+        return Icons.cancel_outlined;
+      case "pending_manager_approval":
+        return Icons.error_outline;
+      default:
+        return Icons.hourglass_bottom;
     }
+  }
+
+  bool _isLabAdvancedAfterManagerApproval(String registStatus) {
+    return _isLabAdvancedStatus(registStatus) ||
+        registStatus == 'unloading' ||
+        registStatus == 'wb_out' ||
+        registStatus.startsWith('unloading') ||
+        registStatus.startsWith('start_unloading') ||
+        registStatus.startsWith('finish_unloading') ||
+        registStatus.startsWith('qc_reunloading') ||
+        registStatus.startsWith('qc_resampling');
+  }
+
+  bool _isLabAdvancedStatus(String registStatus) {
+    return registStatus == 'start_unloading' ||
+        registStatus == 'finish_unloading' ||
+        registStatus == 'wb_out' ||
+        registStatus.startsWith('start_unloading') ||
+        registStatus.startsWith('finish_unloading');
+  }
+
+  bool _isCancelStatus(String? rawStatus) {
+    final value = (rawStatus ?? '').toLowerCase().trim();
+    return value.contains('cancel');
+  }
+
+  String _resolveDisplayStatus(QcLabPomeVehicle v) {
+    final regist = (v.registStatus ?? '').toLowerCase().trim();
+    final lab = (v.labStatus ?? '').toLowerCase().trim();
+
+    if (regist == 'random_check') return 'pending_manager_approval';
+
+    if (_isCancelStatus(regist) || _isCancelStatus(lab)) {
+      return 'cancel';
+    }
+
+    if (lab == 'rejected' && _isLabAdvancedAfterManagerApproval(regist)) {
+      return 'approved';
+    }
+
+    if (lab == 'rejected') {
+      return 'rejected';
+    }
+
+    if (lab.isNotEmpty) return lab;
+    return regist;
   }
 
   Future<void> _openAddPage() async {
     final result = await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) =>
-          AddLabPOMEPage(userId: widget.userId, token: widget.token),
+      MaterialPageRoute(
+        builder: (_) =>
+            AddLabPOMEPage(userId: widget.userId, token: widget.token),
       ),
     );
 
@@ -115,8 +187,8 @@ class _QCLabPOMEPageState extends State<QCLabPOMEPage> {
   Future<void> _openEditPage(QcLabPomeVehicle v) async {
     final result = await Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) =>
-          InputLabPOMEPage(token: widget.token, model: v),
+      MaterialPageRoute(
+        builder: (_) => InputLabPOMEPage(token: widget.token, model: v),
       ),
     );
 
@@ -130,66 +202,69 @@ class _QCLabPOMEPageState extends State<QCLabPOMEPage> {
         title: const Text("Dashboard QC Lab POME"),
         backgroundColor: Colors.blue,
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: fetchTickets,
-          ),
+          IconButton(icon: const Icon(Icons.refresh), onPressed: fetchTickets),
         ],
       ),
       body: isLoading
           ? const Center(child: CircularProgressIndicator())
           : tickets.isEmpty
-              ? const Center(
-                  child: Text(
-                    "Belum ada tiket QC Lab POME",
-                    style: TextStyle(color: Colors.black54, fontSize: 16),
-                  ),
-                )
-              : ListView.builder(
-                  itemCount: tickets.length,
-                  itemBuilder: (_, i) {
-                    final t = tickets[i];
+          ? const Center(
+              child: Text(
+                "Belum ada tiket QC Lab POME",
+                style: TextStyle(color: Colors.black54, fontSize: 16),
+              ),
+            )
+          : ListView.builder(
+              itemCount: tickets.length,
+              itemBuilder: (_, i) {
+                final t = tickets[i];
 
-                    final lab = (t.labStatus ?? "").toLowerCase();
+                final lab = _resolveDisplayStatus(t);
+                final chipColor = statusColor(lab);
+                final chipIcon = statusIcon(lab);
+                final chipLabel = statusLabel(lab);
 
-                    return GestureDetector(
-                      onTap: () {
-                        if (lab == "hold") _openEditPage(t);
-                      },
-                      child: Card(
-                        margin: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        elevation: 2,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: ListTile(
-                          title: Text("Tiket: ${t.wbTicketNo ?? '-'}"),
-                          subtitle: Text("Plat: ${t.plateNumber ?? '-'}"),
-                          trailing: Chip(
-                            backgroundColor: statusColor(lab).withOpacity(0.15),
-                            side: BorderSide(color: statusColor(lab)),
-                            label: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(statusIcon(lab),
-                                    color: statusColor(lab), size: 16),
-                                const SizedBox(width: 4),
-                                Text(
-                                  statusLabel(lab),
-                                  style: TextStyle(
-                                    color: statusColor(lab),
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ],
+                return GestureDetector(
+                  onTap: () {
+                    if (lab == "hold") {
+                      _openEditPage(t);
+                    }
+                  },
+                  child: Card(
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    elevation: 2,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: ListTile(
+                      title: Text("Tiket: ${t.wbTicketNo ?? '-'}"),
+                      subtitle: Text("Plat: ${t.plateNumber ?? '-'}"),
+                      trailing: Chip(
+                        backgroundColor: chipColor.withOpacity(0.15),
+                        side: BorderSide(color: chipColor),
+                        label: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(chipIcon, color: chipColor, size: 16),
+                            const SizedBox(width: 4),
+                            Text(
+                              chipLabel,
+                              style: TextStyle(
+                                color: chipColor,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                );
+              },
+            ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Colors.blue,
         child: const Icon(Icons.add, color: Colors.white),

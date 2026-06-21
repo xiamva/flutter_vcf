@@ -6,10 +6,12 @@ import 'package:dio/dio.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'package:flutter_vcf/Manager/manager_check_ticket_filter.dart';
 import 'package:flutter_vcf/api_service.dart';
 import 'package:flutter_vcf/config.dart';
 import 'package:flutter_vcf/models/manager/manager_check_ticket.dart';
 import 'package:flutter_vcf/models/manager/manager_check_detail.dart';
+import 'package:flutter_vcf/Manager/widgets/operator_photo_preview_section.dart';
 import 'package:flutter_vcf/models/manager/response/manager_check_tickets_response.dart';
 import 'package:flutter_vcf/models/manager/response/manager_check_detail_response.dart';
 
@@ -53,15 +55,26 @@ class _SpTiketManagerPOMEPageState extends State<SpTiketManagerPOMEPage> {
     setState(() => isLoading = true);
     try {
       final token = await getToken();
+      final rawToken = (token ?? widget.token).trim();
+      final authToken = rawToken.startsWith('Bearer ')
+          ? rawToken
+          : 'Bearer $rawToken';
       final res = await api.getManagerCheckTickets(
-        "Bearer $token",
+        authToken,
         "POME",
         stage: "sampling",
       );
 
+      final randomStageTickets = await filterRandomCheckTicketsByStage(
+        api: api,
+        authorizationToken: authToken,
+        stage: 'sampling',
+        tickets: res.data ?? [],
+      );
+
       if (!mounted) return;
       setState(() {
-        tickets = res.data ?? [];
+        tickets = randomStageTickets;
         isLoading = false;
       });
     } catch (e) {
@@ -98,7 +111,18 @@ class _SpTiketManagerPOMEPageState extends State<SpTiketManagerPOMEPage> {
                 itemCount: tickets.length,
                 itemBuilder: (_, i) {
                   final ticket = tickets[i];
-                  final isChecked = ticket.has_manager_check == true;
+                  final rawLatestStatus = (ticket.latest_check_status ?? '')
+                      .toUpperCase()
+                      .trim();
+                  final latestStatus = rawLatestStatus == 'APPROVED'
+                    ? 'APPROVE'
+                    : rawLatestStatus == 'REJECTED'
+                    ? 'REJECT'
+                    : rawLatestStatus;
+                  final isFinalChecked =
+                    latestStatus == 'APPROVE' || latestStatus == 'REJECT';
+                  final hasManagerCheck = ticket.has_manager_check == true;
+                  final isChecked = hasManagerCheck && isFinalChecked;
 
                   return Card(
                     margin: const EdgeInsets.symmetric(
@@ -115,7 +139,7 @@ class _SpTiketManagerPOMEPageState extends State<SpTiketManagerPOMEPage> {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               content: Text(
-                                "Already checked: ${ticket.latest_check_status ?? 'DONE'}",
+                                "Already checked: ${latestStatus.isNotEmpty ? latestStatus : 'DONE'}",
                               ),
                               backgroundColor: Colors.orange,
                             ),
@@ -153,7 +177,7 @@ class _SpTiketManagerPOMEPageState extends State<SpTiketManagerPOMEPage> {
                                     ),
                                   ),
                                 ),
-                                if (isChecked)
+                                if (hasManagerCheck)
                                   Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
@@ -173,8 +197,9 @@ class _SpTiketManagerPOMEPageState extends State<SpTiketManagerPOMEPage> {
                                         ),
                                         const SizedBox(width: 4),
                                         Text(
-                                          ticket.latest_check_status ??
-                                              "Checked",
+                                          latestStatus.isNotEmpty
+                                              ? latestStatus
+                                              : "Checked",
                                           style: TextStyle(
                                             fontSize: 12,
                                             color: Colors.grey.shade700,
@@ -241,6 +266,8 @@ class _ManagerSamplingCheckInputPage extends StatefulWidget {
 class _ManagerSamplingCheckInputPageState
     extends State<_ManagerSamplingCheckInputPage> {
   ManagerCheckDetail? detail;
+  Map<String, dynamic>? operatorSamplingData;
+  List<String> operatorPhotoSources = [];
   bool isLoading = true;
   bool isSubmitting = false;
 
@@ -283,9 +310,68 @@ class _ManagerSamplingCheckInputPageState
         registrationId,
         "sampling",
       );
+
+      Map<String, dynamic>? fallbackSamplingData;
+        List<String> fallbackPhotoSources = [];
+      final managerSamplingData = res.data?.sampling_data;
+      final managerSamplingDataEmpty =
+          managerSamplingData == null || managerSamplingData.isEmpty;
+
+      if (managerSamplingDataEmpty) {
+        try {
+          final sampleRes = await api.getQcSamplingPomeDetail(
+            "Bearer ${widget.token}",
+            registrationId,
+          );
+          final data = sampleRes.data;
+          if (data != null) {
+            fallbackSamplingData = {
+              'sediment_level': data.sediment_level,
+              'ph_value': data.ph_value,
+              'sampled_by': data.sampled_by,
+              'sampled_at': data.sampled_at,
+            };
+            fallbackPhotoSources = (data.photos ?? [])
+                .map((p) => p.url ?? p.path ?? '')
+                .where((s) => s.isNotEmpty)
+                .toList();
+          }
+        } catch (_) {
+          fallbackSamplingData = null;
+        }
+      }
+
+      final primaryPhotoSources = managerSamplingDataEmpty
+          ? <String>[]
+          : extractOperatorPhotoSources([
+              managerSamplingData,
+              res.data?.sampling_records,
+              res.data?.pk_cycle_records,
+            ]);
+
+      if (fallbackPhotoSources.isEmpty && primaryPhotoSources.isEmpty) {
+        try {
+          final sampleRes = await api.getQcSamplingPomeDetail(
+            "Bearer ${widget.token}",
+            registrationId,
+          );
+          final data = sampleRes.data;
+          fallbackPhotoSources = (data?.photos ?? [])
+              .map((p) => p.url ?? p.path ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList();
+        } catch (_) {}
+      }
+
       if (!mounted) return;
       setState(() {
         detail = res.data;
+        operatorSamplingData = managerSamplingDataEmpty
+            ? fallbackSamplingData
+            : managerSamplingData;
+        operatorPhotoSources = primaryPhotoSources.isNotEmpty
+            ? primaryPhotoSources
+            : fallbackPhotoSources;
         isLoading = false;
       });
     } catch (e) {
@@ -514,19 +600,19 @@ class _ManagerSamplingCheckInputPageState
                           const Divider(),
                           _readOnlyField(
                             "Sediment Level",
-                            "${detail?.sampling_data?['sediment_level'] ?? '-'}",
+                            "${operatorSamplingData?['sediment_level'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "pH Value",
-                            "${detail?.sampling_data?['ph_value'] ?? '-'}",
+                            "${operatorSamplingData?['ph_value'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Sampled By",
-                            "${detail?.sampling_data?['sampled_by'] ?? '-'}",
+                            "${operatorSamplingData?['sampled_by'] ?? '-'}",
                           ),
                           _readOnlyField(
                             "Sampled At",
-                            "${detail?.sampling_data?['sampled_at'] ?? '-'}",
+                            "${operatorSamplingData?['sampled_at'] ?? '-'}",
                           ),
                         ],
                       ),
@@ -534,6 +620,13 @@ class _ManagerSamplingCheckInputPageState
                   ),
 
                   const SizedBox(height: 16),
+
+                  OperatorPhotoPreviewSection(
+                    photoSources: operatorPhotoSources,
+                  ),
+
+                  if (operatorPhotoSources.isNotEmpty)
+                    const SizedBox(height: 16),
 
                   // Photo Capture Section
                   Card(

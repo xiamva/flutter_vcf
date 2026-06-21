@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:convert';
+import 'dart:developer';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_vcf/api_service.dart';
@@ -9,15 +10,18 @@ import 'package:flutter_vcf/models/master/response/master_hole_response.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_vcf/config.dart';
+import 'unloading_pome.dart';
 
 class InputUnloadingPOMEPage extends StatefulWidget {
   final String token;
   final UnloadingPomeModel model;
+  final UnloadingPOMEStage stage;
 
   const InputUnloadingPOMEPage({
     super.key,
     required this.model,
     required this.token,
+    this.stage = UnloadingPOMEStage.start,
   });
 
   @override
@@ -45,8 +49,8 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
   int? selectedTankId;
   int? selectedHoleId;
 
-  /// URL foto yang sudah tersimpan (kalau tiket HOLD)
-  List<String> _existingPhotos = [];
+  bool get _isFinishStage => widget.stage == UnloadingPOMEStage.finish;
+  bool get _selectionReadOnly => isReadOnly || _isFinishStage;
 
   @override
   void initState() {
@@ -55,23 +59,35 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
     api = ApiService(_dio);
 
     _loadMasterData();
-    _loadExistingUnloadingIfHold();
+    _loadExistingUnloadingData();
   }
 
   bool _isHoldTicket() {
-    final unloadingStatus =
-        (widget.model.unloading_status ?? '').toLowerCase().trim();
+    final latestStatus =
+        (widget.model.latest_status ?? '').toLowerCase().trim();
     final registStatus =
         (widget.model.regist_status ?? '').toLowerCase().trim();
+    final startStatus =
+        (widget.model.unloading_status ?? '').toLowerCase().trim();
 
-    if (unloadingStatus == 'hold' || unloadingStatus == 'unloading_hold') {
+    if (latestStatus == widget.stage.holdStatus ||
+        registStatus == widget.stage.holdStatus) {
       return true;
     }
-    if (registStatus == 'unloading_hold') return true;
+
+    if (widget.stage == UnloadingPOMEStage.start) {
+      return startStatus == 'hold' || startStatus == 'unloading_hold';
+    }
+
     return false;
   }
 
-  Future<void> _loadExistingUnloadingIfHold() async {
+  Future<void> _loadExistingUnloadingData() async {
+    if (_isFinishStage) {
+      await _loadStartUnloadingDetail();
+      return;
+    }
+
     if (!_isHoldTicket()) return;
 
     try {
@@ -92,18 +108,35 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
         selectedHoleId = d?.holeId;
         remarksCtrl.text = d?.remarks ?? "";
 
-        // ambil url foto existing 
-        _existingPhotos = (d?.photos ?? [])
-            .map<String>((p) => p.url ?? "")
-            .where((e) => e.isNotEmpty)
-            .toList();
-
         _image1 = _image2 = _image3 = _image4 = null;
       });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text("Error load detail HOLD: $e")),
+      );
+    }
+  }
+
+  Future<void> _loadStartUnloadingDetail() async {
+    try {
+      final detail = await api.getUnloadingPomeDetail(
+        "Bearer ${widget.token}",
+        widget.model.registration_id!,
+      );
+
+      final d = detail.data;
+
+      if (!mounted) return;
+      setState(() {
+        selectedTankId = d?.tankId;
+        selectedHoleId = d?.holeId;
+        remarksCtrl.text = d?.remarks ?? "";
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Error load start unloading: $e")),
       );
     }
   }
@@ -162,6 +195,24 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
       final bytes = f!.readAsBytesSync();
       return "data:image/jpeg;base64,${base64Encode(bytes)}";
     }).toList();
+  }
+
+  bool _hasAtLeastOneNewPhoto() {
+    return _image1 != null ||
+        _image2 != null ||
+        _image3 != null ||
+        _image4 != null;
+  }
+
+  bool _ensureAtLeastOneNewPhoto(String actionLabel) {
+    if (_hasAtLeastOneNewPhoto()) return true;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text("Ambil minimal 1 foto baru sebelum $actionLabel"),
+      ),
+    );
+    return false;
   }
 
   Future<bool> _startUnloading() async {
@@ -230,17 +281,8 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
     );
   }
 
-  Future<void> _confirmAndSubmit(String status) async {
-    if (!await _startUnloading()) return;
-
-    await _showConfirmDialog(
-      title: "Konfirmasi Simpan",
-      message: "Apakah anda yakin menyimpan data Unloading?",
-      onConfirm: () => _submit(status),
-    );
-  }
-
   Future<void> _confirmAndFinish() async {
+    if (!_ensureAtLeastOneNewPhoto("approve unloading")) return;
     if (!await _startUnloading()) return;
 
     await _showConfirmDialog(
@@ -248,52 +290,6 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
       message: "Apakah anda yakin menyelesaikan unloading?",
       onConfirm: _finishUnloading,
     );
-  }
-
-  Future<void> _submit(String status) async {
-    if (_isSubmitting) return;
-
-    setState(() => _isSubmitting = true);
-
-    final photos = _collectPhotosBase64();
-
-    final payload = {
-      "registration_id": widget.model.registration_id,
-      "status": status,
-      "tank_id": selectedTankId,
-      "hole_id": selectedHoleId,
-      "remarks": remarksCtrl.text.trim(),
-      if (photos.isNotEmpty) "photos": photos,
-    };
-
-    try {
-      final res = await api.submitUnloadingPome(
-        "Bearer ${widget.token}",
-        payload,
-      );
-
-      if (res.success) {
-        if (!mounted) return;
-        Navigator.pop(context, {
-          "registration_id": widget.model.registration_id,
-          "plate_number": widget.model.plate_number,
-          "wb_ticket_no": widget.model.wb_ticket_no,
-          "status": status,
-        });
-      } else {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(res.message ?? "Gagal submit")),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Error: $e")),
-      );
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
   }
 
   Future<void> _finishUnloading() async {
@@ -312,10 +308,28 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
       if (photos.isNotEmpty) "photos": photos,
     };
 
+    log(
+      '[POME ${widget.stage.name}] approve regId=${widget.model.registration_id} '
+      'ticket=${widget.model.wb_ticket_no} '
+      'tank=$selectedTankId hole=$selectedHoleId photos=${photos.length}',
+      name: 'unloading_pome_submit',
+    );
+
     try {
-      final res = await api.submitUnloadingPome(
-        "Bearer ${widget.token}",
-        payload,
+      final res = widget.stage == UnloadingPOMEStage.start
+          ? await api.submitUnloadingPome(
+              "Bearer ${widget.token}",
+              payload,
+            )
+          : await api.submitFinishUnloadingPome(
+              "Bearer ${widget.token}",
+              payload,
+            );
+
+      log(
+        '[POME ${widget.stage.name}] approve response success=${res.success} '
+        'message=${res.message}',
+        name: 'unloading_pome_submit',
       );
 
       if (res.success) {
@@ -358,7 +372,7 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
       appBar: AppBar(
         backgroundColor: Colors.blue,
         title: Text(
-          "Input Unloading POME",
+          widget.stage.inputTitle,
           style: TextStyle(
             fontSize: baseFont + 4,
             color: Colors.black,
@@ -374,61 +388,70 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
             const SizedBox(height: 12),
 
             // Dropdown Tank
-            DropdownButtonFormField<int>(
-              value: selectedTankId,
-              decoration: _dec("Pilih Tank"),
-              items: tanks
-                  .map(
-                    (t) => DropdownMenuItem(
-                      value: t.id,
-                      child: Text(
-                        "${t.tank_code} — ${t.tank_name}",
-                        style: TextStyle(
-                          fontSize: baseFont,
-                          fontWeight: FontWeight.normal,
-                          color: Colors.black,
+            if (_isFinishStage)
+              _fieldReadOnly("Tank", _tankLabel(selectedTankId))
+            else
+              DropdownButtonFormField<int>(
+                value: selectedTankId,
+                decoration: _dec("Pilih Tank"),
+                items: tanks
+                    .map(
+                      (t) => DropdownMenuItem(
+                        value: t.id,
+                        child: Text(
+                          "${t.tank_code} — ${t.tank_name}",
+                          style: TextStyle(
+                            fontSize: baseFont,
+                            fontWeight: FontWeight.normal,
+                            color: Colors.black,
+                          ),
                         ),
                       ),
-                    ),
-                  )
-                  .toList(),
-              onChanged:
-                  isReadOnly ? null : (v) => setState(() => selectedTankId = v),
-            ),
+                    )
+                    .toList(),
+                onChanged:
+                    _selectionReadOnly ? null : (v) => setState(() => selectedTankId = v),
+              ),
 
             const SizedBox(height: 12),
 
             // Dropdown Hole
-            DropdownButtonFormField<int>(
-              value: selectedHoleId,
-              decoration: _dec("Pilih Hole"),
-              items: holes
-                  .map(
-                    (h) => DropdownMenuItem(
-                      value: h.id,
-                      child: Text(
-                        "${h.hole_code} — ${h.hole_name}",
-                        style: TextStyle(
-                          fontSize: baseFont,
-                          fontWeight: FontWeight.normal,
-                          color: Colors.black,
+            if (_isFinishStage)
+              _fieldReadOnly("Hole", _holeLabel(selectedHoleId))
+            else
+              DropdownButtonFormField<int>(
+                value: selectedHoleId,
+                decoration: _dec("Pilih Hole"),
+                items: holes
+                    .map(
+                      (h) => DropdownMenuItem(
+                        value: h.id,
+                        child: Text(
+                          "${h.hole_code} — ${h.hole_name}",
+                          style: TextStyle(
+                            fontSize: baseFont,
+                            fontWeight: FontWeight.normal,
+                            color: Colors.black,
+                          ),
                         ),
                       ),
-                    ),
-                  )
-                  .toList(),
-              onChanged:
-                  isReadOnly ? null : (v) => setState(() => selectedHoleId = v),
-            ),
+                    )
+                    .toList(),
+                onChanged:
+                    _selectionReadOnly ? null : (v) => setState(() => selectedHoleId = v),
+              ),
 
             const SizedBox(height: 12),
 
-            TextField(
-              controller: remarksCtrl,
-              maxLines: 3,
-              decoration: _dec("Remarks"),
-              style: TextStyle(fontSize: baseFont),
-            ),
+            if (_isFinishStage)
+              _fieldReadOnly("Remarks", remarksCtrl.text)
+            else
+              TextField(
+                controller: remarksCtrl,
+                maxLines: 3,
+                decoration: _dec("Remarks"),
+                style: TextStyle(fontSize: baseFont),
+              ),
 
             const SizedBox(height: 12),
 
@@ -477,27 +500,28 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
 
             const SizedBox(height: 30),
 
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _btn(
-                  "Hold",
-                  Colors.orange,
-                  () => _confirmAndSubmit("hold"),
-                  enabled: !disableHoldButton,
+            if (widget.stage == UnloadingPOMEStage.start)
+              Center(
+                child: SizedBox(
+                  width: 140,
+                  child: _btn(
+                    "Approve",
+                    Colors.blue,
+                    _confirmAndFinish,
+                  ),
                 ),
-                _btn(
-                  "Finish",
-                  Colors.blue,
-                  _confirmAndFinish,
+              )
+            else
+              Center(
+                child: SizedBox(
+                  width: 140,
+                  child: _btn(
+                    "Approve",
+                    Colors.blue,
+                    _confirmAndFinish,
+                  ),
                 ),
-                _btn(
-                  "Reject",
-                  Colors.red,
-                  () => _confirmAndSubmit("rejected"),
-                ),
-              ],
-            ),
+              ),
           ],
         ),
       ),
@@ -510,6 +534,26 @@ class _InputUnloadingPOMEPageState extends State<InputUnloadingPOMEPage> {
         filled: true,
         fillColor: Colors.white,
       );
+
+  String _tankLabel(int? tankId) {
+    if (tankId == null) return "-";
+    final tank = tanks.cast<TankItem?>().firstWhere(
+      (item) => item?.id == tankId,
+      orElse: () => null,
+    );
+    if (tank == null) return tankId.toString();
+    return "${tank.tank_code} - ${tank.tank_name}";
+  }
+
+  String _holeLabel(int? holeId) {
+    if (holeId == null) return "-";
+    final hole = holes.cast<HoleItem?>().firstWhere(
+      (item) => item?.id == holeId,
+      orElse: () => null,
+    );
+    if (hole == null) return holeId.toString();
+    return "${hole.hole_code} - ${hole.hole_name}";
+  }
 
   Widget _fieldReadOnly(String label, String? value) {
     if (label == "Plat Kendaraan") {
